@@ -1,0 +1,18 @@
+[project]
+name = "dnd-rl"
+version = "0.1.0"
+description = "D&D 5e RL combat environment"
+requires-python = ">=3.12"
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM"]
+ignore = [
+    "E501",  # Line too long (handled by formatter)
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["environment"]

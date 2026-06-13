@@ -1,0 +1,12 @@
+.ipynb_checkpoints
+.ruff_cache
+.venv
+5etools-src/
+logs
+other_finetunes
+pure_gold
+sft_output
+sft_output_full
+formatted_dataset.jsonl
+**/__pycache__/**
+**/target/**
