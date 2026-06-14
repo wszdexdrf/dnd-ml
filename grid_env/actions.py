@@ -15,6 +15,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+import numpy as np
+
 from grid_env.compiler import CompiledAction, Targeting
 from grid_env.grid import Cover
 from grid_env.pathfinding import PathResult, dijkstra
@@ -86,7 +88,7 @@ def legal_intents(game: MarkovGame, actor: Combatant, legendary: bool = False) -
         if not game.action_available(actor, action):
             continue
         if action.targeting == Targeting.AREA or (action.is_save and action.area_size):
-            intents.extend(_area_intents(game, actor, action, enemies))
+            intents.extend(_area_intents(game, actor, action, enemies, reach_map))
 
     intents.extend(_movement_intents(game, actor, reach_map, enemies))
     return intents
@@ -212,52 +214,88 @@ def _make_attack_intent(
 # -- area bundles ----------------------------------------------------------
 
 
-def _area_intents(game: MarkovGame, actor: Combatant, action: CompiledAction, enemies: list[Combatant]) -> list[Intent]:
-    """One bundle per distinct set of enemies an area can catch from the actor's
-    current position, aimed at each living enemy."""
-    seen: set[frozenset[str]] = set()
+def _area_intents(
+    game: MarkovGame, actor: Combatant, action: CompiledAction, enemies: list[Combatant],
+    reach_map: dict[Cell, PathResult],
+) -> list[Intent]:
+    """One bundle per distinct set of enemies the area can catch, each from its
+    cheapest enabling firing position. Repositioning is folded in (move-then-fire),
+    so the agent can step into a cone / adjacency that catches more enemies rather
+    than only firing from where it stands."""
+    # aim direction only matters for cones/lines; emanations/spheres-on-self do not
+    aims = [actor.position] if action.area_shape == "emanation" else [e.position for e in enemies]
+
+    # frozenset(hit enemies) -> cheapest (cost, provokers, anchor, path, hit_e, hit_a, aim_name)
+    best: dict[frozenset[str], tuple] = {}
+    for aim in aims:
+        aim_name = next((e.name for e in enemies if e.position == aim), enemies[0].name if enemies else "")
+        for anchor, path in reach_map.items():
+            hit_e, hit_a = _area_hits(game, actor, action, aim, origin=anchor)
+            if not hit_e:
+                continue
+            # TODO: Include friendly fire (hit_a) in the deduplication key so that options
+            # avoiding allies aren't eclipsed by slightly cheaper options that hit allies.
+            # Instead, both are provided as choices
+            key = frozenset(hit_e)
+            cand = (path.cost, len(path.provokers))
+            if key not in best or cand < (best[key][0], best[key][1]):
+                best[key] = (path.cost, len(path.provokers), anchor, path, hit_e, hit_a, aim_name)
+
+    # drop dominated options: a hit-set that is a strict subset of another reachable
+    # hit-set costing no more movement is never worth offering.
+    chosen = [v for v in best.values()
+              if not any(frozenset(v[4]) < frozenset(o[4]) and o[0] <= v[0] for o in best.values())]
+
     intents: list[Intent] = []
-    for aim in enemies:
-        hit_e, hit_a = _area_hits(game, actor, action, aim.position)
-        if not hit_e:
-            continue
-        key = frozenset(hit_e)
-        if key in seen:
-            continue
-        seen.add(key)
+    for cost, _prov, anchor, path, hit_e, hit_a, aim_name in chosen:
         names = ", ".join(game.by_id(c).name for c in hit_e)
         notes = [f"{len(hit_e)} target(s): {names}"]
+        if cost:
+            notes.append(f"move {cost} ft")
+        if path.provokers:
+            notes.append(f"provokes {len(path.provokers)} OA")
         if hit_a:
             notes.append(f"{len(hit_a)} ally hit")
         intents.append(Intent(
-            kind="area", label=f"{action.name} ({action.area_size}ft {action.area_shape}) @ {aim.name}",
-            action=action, target_ids=hit_e, ally_ids=hit_a, destination=actor.position,
+            kind="area", label=f"{action.name} ({action.area_size}ft {action.area_shape}) @ {aim_name}",
+            action=action, target_ids=hit_e, ally_ids=hit_a, destination=anchor, path=path,
             annotation="; ".join(notes),
         ))
     return intents
 
 
-def _area_hits(game: MarkovGame, actor: Combatant, action: CompiledAction, aim: Cell) -> tuple[list[str], list[str]]:
+def _area_hits(
+    game: MarkovGame, actor: Combatant, action: CompiledAction, aim: Cell, origin: Cell | None = None,
+) -> tuple[list[str], list[str]]:
+    """Enemies/allies caught by ``action`` fired from ``origin`` (the actor's anchor;
+    defaults to its current position) and aimed at ``aim``. Self-centered emanations
+    ignore ``aim``; cones/lines emanate from ``origin`` toward ``aim``; spheres are
+    centered on ``aim``. All visibility checks are footprint-aware so a Huge body is
+    not occluded by terrain merely because its anchor corner is."""
     size_sq = (action.area_size or 0) // 5
     shape = action.area_shape or "sphere"
     enemies, allies = [], []
-    origin = actor.position
+    a_cells = actor.occupied_cells(origin if origin is not None else actor.position)
+
+    def visible(c: Combatant) -> bool:
+        return any(game.grid.has_line_of_sight(ac, cc) for ac in a_cells for cc in c.occupied_cells())
 
     def caught(c: Combatant) -> bool:
         cell = c.position
         if shape == "emanation":
-            # always centered on the actor (footprint-aware), regardless of aim
-            if creature_distance(actor, c) > (action.area_size or 0):
-                return False
-            return game.grid.has_line_of_sight(actor.position, cell)
+            # always centered on the actor's body, regardless of aim
+            near = min(max(abs(ax - cx), abs(ay - cy))
+                       for (ax, ay) in a_cells for (cx, cy) in c.occupied_cells())
+            return near <= size_sq and visible(c)
         if shape in ("sphere", "radius", "cylinder", "cube"):
             center = aim
             if max(abs(cell[0] - center[0]), abs(cell[1] - center[1])) > size_sq:
                 return False
             return game.grid.has_line_of_sight(center, cell)
-        # cone / line: range + direction from the actor toward the aim
-        adx, ady = aim[0] - origin[0], aim[1] - origin[1]
-        cdx, cdy = cell[0] - origin[0], cell[1] - origin[1]
+        # cone / line: range + direction from the body cell nearest the aim
+        apex = min(a_cells, key=lambda ac: max(abs(ac[0] - aim[0]), abs(ac[1] - aim[1])))
+        adx, ady = aim[0] - apex[0], aim[1] - apex[1]
+        cdx, cdy = cell[0] - apex[0], cell[1] - apex[1]
         if max(abs(cdx), abs(cdy)) > size_sq or (cdx == 0 and cdy == 0):
             return False
         if adx == 0 and ady == 0:
@@ -268,7 +306,7 @@ def _area_hits(game: MarkovGame, actor: Combatant, action: CompiledAction, aim: 
             return False
         cos = dot / mag
         threshold = 0.92 if shape == "line" else 0.70  # line is narrow, cone ~45deg
-        return cos >= threshold and game.grid.has_line_of_sight(origin, cell)
+        return cos >= threshold and game.grid.has_line_of_sight(apex, cell)
 
     for c in game.living_combatants():
         if c is actor:
@@ -291,12 +329,19 @@ def _movement_intents(
 
     nearest = min(enemies, key=lambda e: creature_distance(actor, e))
 
-    # Approach: get as close as possible to the nearest enemy (no attack)
-    approach = min(reach_map.items(),
-                   key=lambda kv: _anchor_distance(actor, kv[0], nearest))
-    if approach[0] != actor.position:
-        intents.append(Intent(kind="move", label=f"Approach {nearest.name}", destination=approach[0],
-                              path=approach[1], annotation=f"move {approach[1].cost} ft toward {nearest.name}"))
+    # Approach: for each enemy, the reachable cell that gets us closest to it (no
+    # attack). Dedup by destination so identical moves are not listed twice.
+    seen_dest: set[Cell] = {actor.position}
+    for enemy in sorted(enemies, key=lambda e: creature_distance(actor, e)):
+        approach = min(reach_map.items(), key=lambda kv: _anchor_distance(actor, kv[0], enemy))
+        dest = approach[0]
+        if dest in seen_dest:
+            continue
+        if _anchor_distance(actor, dest, enemy) >= _anchor_distance(actor, actor.position, enemy):
+            continue  # cannot get any closer to this enemy
+        seen_dest.add(dest)
+        intents.append(Intent(kind="move", label=f"Approach {enemy.name}", destination=dest,
+                              path=approach[1], annotation=f"move {approach[1].cost} ft toward {enemy.name}"))
 
     # Retreat: maximize distance from nearest enemy
     retreat = max(reach_map.items(),
@@ -314,11 +359,22 @@ def _movement_intents(
                                   destination=retreat[0], path=rp, is_disengage=True,
                                   annotation=f"move {rp.cost} ft away, no OA (Disengage)"))
 
-    # Take cover from the nearest enemy
-    cover_cell = _best_cover_cell(game, actor, reach_map, nearest)
-    if cover_cell is not None and cover_cell[0] != actor.position:
-        intents.append(Intent(kind="move", label=f"Take cover from {nearest.name}", destination=cover_cell[0],
-                              path=cover_cell[1], annotation="move to cover"))
+    # Take cover: for each enemy, the reachable cell that grants the most cover
+    # from it. Considering every enemy (not just the nearest) lets the agent break
+    # line of sight from a specific threat — e.g. duck behind a pillar relative to
+    # the archer while staying exposed to the melee brute. Dedup identical moves.
+    cover_names = {Cover.HALF: "half", Cover.THREE_QUARTERS: "3/4"}
+    seen_cover_dest: set[Cell] = set()
+    for enemy in enemies:
+        cover_cell = _best_cover_cell(game, actor, reach_map, enemy)
+        if cover_cell is None:
+            continue
+        dest, path, cover = cover_cell
+        if dest == actor.position or dest in seen_cover_dest:
+            continue
+        seen_cover_dest.add(dest)
+        intents.append(Intent(kind="move", label=f"Take cover from {enemy.name}", destination=dest,
+                              path=path, annotation=f"move to {cover_names.get(cover, 'cover')} cover"))
     return intents
 
 
@@ -330,16 +386,20 @@ def _anchor_distance(actor: Combatant, anchor: Cell, enemy: Combatant) -> int:
     return best
 
 
-def _best_cover_cell(game, actor, reach_map, enemy):
-    best = None
-    best_cover = Cover.NONE
-    for anchor, path in reach_map.items():
-        e_cell = enemy.position
-        cover = game.grid.cover_between(anchor, e_cell)
-        if cover.value > best_cover.value and cover != Cover.TOTAL:
-            best_cover = cover
-            best = (anchor, path)
-    return best
+def _best_cover_cell(game, actor, reach_map, enemy) -> tuple[Cell, PathResult, Cover] | None:
+    """Reachable cell granting the most (non-total) cover from ``enemy``. Cover for
+    every anchor is graded in one vectorized pass over the static occlusion grid."""
+    if not reach_map:
+        return None
+    anchors = list(reach_map.keys())
+    covers = game.grid.cover_from_anchors(np.asarray(anchors, dtype=np.int64), enemy.position)
+    # eligible = not total cover; pick the highest, first-anchor-wins on ties (as before)
+    scored = np.where(covers != int(Cover.TOTAL), covers, -1)
+    best_idx = int(np.argmax(scored))
+    if int(scored[best_idx]) <= int(Cover.NONE):
+        return None
+    anchor = anchors[best_idx]
+    return (anchor, reach_map[anchor], Cover(int(covers[best_idx])))
 
 
 # -- legendary actions -----------------------------------------------------

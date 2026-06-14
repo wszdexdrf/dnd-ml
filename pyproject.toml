@@ -3,6 +3,9 @@ name = "dnd-rl"
 version = "0.1.0"
 description = "D&D 5e RL combat environment"
 requires-python = ">=3.12"
+dependencies = [
+    "numpy>=1.26",
+]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

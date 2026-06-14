@@ -31,6 +31,12 @@ class Scenario:
     seed: int | None = None
     meta: dict = field(default_factory=dict)
 
+    def __deepcopy__(self, memo: dict) -> Scenario:
+        # A scenario is an immutable template (only read in reset/make_game), so a
+        # deep-copied env can share it instead of cloning the grid + combatant
+        # templates on every MCTS rollout.
+        return self
+
     def make_game(self, rng: random.Random | None = None) -> MarkovGame:
         # combatants are cloned via serialization so the scenario can seed many games
         clones = [Combatant.from_dict(c.to_dict()) for c in self.combatants]

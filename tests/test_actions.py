@@ -1,6 +1,6 @@
 import random
 
-from conftest import breath_cone, monster_json, ranged_attack
+from conftest import breath_cone, emanation_save, monster_json, ranged_attack
 
 from grid_env.actions import enemy_threat_zones, legal_intents
 from grid_env.combatant import Combatant
@@ -56,6 +56,64 @@ def test_ranged_attack_excluded_under_total_cover():
         g.grid.set_terrain((5, y), Terrain.WALL)
     intents = legal_intents(g, a)
     assert not any(it.kind == "attack" for it in intents)
+
+
+def test_emanation_only_catches_adjacent_creatures():
+    """A self-centered emanation ("within 10 feet") must catch only creatures the
+    actor's body can reach, not a chosen target anywhere on the map. ``far`` sits
+    beyond even move-then-emanate range (speed + footprint + radius), so it is
+    never engulfed."""
+    a = Combatant.from_monster_json(
+        monster_json(name="Drake", size="H", actions=[emanation_save(radius=10)]), "a", "mon", (10, 10)
+    )
+    near = Combatant.from_monster_json(monster_json(), "near", "pc", (13, 11))   # touching the H body
+    far = Combatant.from_monster_json(monster_json(), "far", "pc", (28, 28))     # unreachable this turn
+    g = _game([a, near, far], w=30, h=30)
+    area = [it for it in legal_intents(g, a) if it.kind == "area"]
+    assert area, "emanation should be offered"
+    caught = set().union(*(set(it.target_ids) for it in area))
+    assert "near" in caught and "far" not in caught
+
+
+def test_emanation_los_is_footprint_aware():
+    """A Huge body adjacent to a target is not occluded just because a wall sits on
+    the line from its anchor corner."""
+    a = Combatant.from_monster_json(
+        monster_json(name="Drake", size="H", actions=[emanation_save(radius=10)]), "a", "mon", (15, 13)
+    )
+    k1 = Combatant.from_monster_json(monster_json(), "k1", "pc", (15, 16))
+    k2 = Combatant.from_monster_json(monster_json(), "k2", "pc", (14, 16))
+    g = _game([a, k1, k2], w=30, h=30)
+    g.grid.set_terrain((14, 15), Terrain.WALL)  # blocks anchor (15,13)->k2, not body (15,15)->k2
+    area = [it for it in legal_intents(g, a) if it.kind == "area"]
+    assert any(set(it.target_ids) == {"k1", "k2"} for it in area)
+
+
+def test_area_intents_fold_in_repositioning():
+    """The agent can step into a cone that catches more enemies, not only fire from
+    where it stands."""
+    a = Combatant.from_monster_json(
+        monster_json(name="Drake", actions=[breath_cone(size=30)]), "a", "mon", (15, 15)
+    )
+    # enemies on opposite sides: no single cone from (15,15) catches both (they are
+    # ~180 deg apart), but stepping off the line between them lets one cone do it.
+    e1 = Combatant.from_monster_json(monster_json(), "e1", "pc", (14, 15))
+    e2 = Combatant.from_monster_json(monster_json(), "e2", "pc", (16, 15))
+    g = _game([a, e1, e2], w=30, h=30)
+    area = [it for it in legal_intents(g, a) if it.kind == "area"]
+    # the both-enemies option only exists by repositioning (move cost > 0)
+    both = [it for it in area if set(it.target_ids) == {"e1", "e2"}]
+    assert both and all(it.move_cost > 0 for it in both)
+
+
+def test_movement_offers_approach_per_enemy():
+    a = Combatant.from_monster_json(monster_json(), "a", "mon", (15, 15))
+    e1 = Combatant.from_monster_json(monster_json(), "e1", "pc", (15, 5))
+    e2 = Combatant.from_monster_json(monster_json(), "e2", "pc", (5, 15))
+    g = _game([a, e1, e2], w=30, h=30)
+    approaches = [it for it in legal_intents(g, a) if it.label.startswith("Approach")]
+    # distinct destinations toward each separated enemy
+    assert len({it.destination for it in approaches}) >= 2
 
 
 def test_threat_zone_only_for_reacting_meleers():

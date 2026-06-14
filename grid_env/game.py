@@ -211,17 +211,17 @@ class MarkovGame:
             self._maybe_begin_pending_turn()
             return
 
-        # main turn ended -> tick the actor's conditions, then open legendary windows
-        # for the *other* legendary creatures, using their leftover budget. The next
-        # creature's turn only begins (refreshing its resources, incl. legendary
-        # actions) once those windows drain -- otherwise a legendary creature that is
-        # next in initiative would refresh to a full budget *before* its own pre-turn
-        # window, granting it a free extra legendary action every round.
+        # main turn ended -> tick the actor's conditions, then open legendary windows.
+        # Legendary actions happen at the end of *another* creature's turn, so the
+        # creature whose turn just ended (``actor``) is excluded -- no window after
+        # one's own turn. The next creature's turn (and its budget refresh) is
+        # deferred until these windows drain, so a legendary creature acting in its
+        # own pre-turn window spends leftover budget rather than a refreshed one.
         actor.condition_tracker.tick()
         self._advance_main_pointer()
         self._legendary_queue = [
             c.cid for c in self.combatants
-            if c.cid != self._pending_turn_cid and c.is_alive
+            if c.cid != actor.cid and c.is_alive
             and c.statblock.legendary_actions and c.legendary_actions_left > 0
         ]
         self._maybe_begin_pending_turn()

@@ -1,4 +1,26 @@
+import random
+
+import numpy as np
+
 from grid_env.grid import Cover, Grid, Terrain, chebyshev
+
+
+def test_vectorized_cover_matches_scalar_tracer():
+    """The batched cover_from_anchors must agree, bucket-for-bucket, with the exact
+    scalar Amanatides tracer (_compute_cover) on random terrain."""
+    rng = random.Random(0)
+    for _ in range(40):
+        w, h = rng.randint(5, 24), rng.randint(5, 24)
+        g = Grid(w, h)
+        for _ in range(rng.randint(2, 24)):
+            g.set_terrain((rng.randrange(w), rng.randrange(h)),
+                          rng.choice([Terrain.WALL, Terrain.OBSTACLE]))
+        anchors = [(rng.randrange(w), rng.randrange(h)) for _ in range(50)]
+        target = (rng.randrange(w), rng.randrange(h))
+        vec = g.cover_from_anchors(np.asarray(anchors), target)
+        for i, a in enumerate(anchors):
+            expected = Cover.NONE if a == target else g._compute_cover(a, target)
+            assert int(vec[i]) == int(expected), (a, target, int(vec[i]), int(expected))
 
 
 def test_chebyshev_feet():

@@ -158,8 +158,11 @@ class Combatant:
 
         speed_data = monster_json.get("speed", {})
         walk = speed_data.get("walk") if isinstance(speed_data, dict) else None
+        if isinstance(walk, dict):
+            walk = walk.get("number", DEFAULT_SPEED)
         if walk is None and isinstance(speed_data, dict):
-            nums = [v for v in speed_data.values() if isinstance(v, (int, float))]
+            nums = [v.get("number", v) if isinstance(v, dict) else v for v in speed_data.values()]
+            nums = [v for v in nums if isinstance(v, (int, float))]
             walk = max(nums) if nums else DEFAULT_SPEED
         speed = int(walk) if walk else DEFAULT_SPEED
 

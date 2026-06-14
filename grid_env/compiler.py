@@ -81,6 +81,12 @@ class CompiledAction:
     parse_ok: bool = True
     raw_text: str = ""
 
+    def __deepcopy__(self, memo: dict) -> CompiledAction:
+        # Compiled actions are static once parsed (only read during play), so all
+        # deep-copied game states can safely share one instance — this skips a
+        # large slice of the per-MCTS-iteration deepcopy cost.
+        return self
+
     @property
     def is_melee(self) -> bool:
         return bool(self.attack_type) and ("mw" in self.attack_type or "ms" in self.attack_type)
@@ -281,6 +287,11 @@ class CompiledStatblock:
     legendary_actions: list[CompiledAction] = field(default_factory=list)
     legendary_action_budget: int = 0
     legendary_resistances: int = 0
+
+    def __deepcopy__(self, memo: dict) -> CompiledStatblock:
+        # Static after compilation (only read during play); share one instance
+        # across deep-copied game states instead of recopying it every rollout.
+        return self
 
     @property
     def all_actions(self) -> list[CompiledAction]:

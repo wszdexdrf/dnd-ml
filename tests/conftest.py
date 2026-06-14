@@ -91,6 +91,17 @@ def breath_cone(name="Fire Breath", dc=15, dmg="6d6", dtype="fire", size=30):
     }
 
 
+def emanation_save(name="Wing Buffet", dc=15, dmg="2d6", dtype="bludgeoning", radius=10,
+                   condition="prone"):
+    """A self-centered emanation save effect ("each creature within N feet")."""
+    return {
+        "name": name,
+        "entries": [f"Each creature within {radius} feet of the dragon must succeed on a "
+                    f"{{@dc {dc}}} Dexterity saving throw or take {{@damage {dmg}}}) {dtype} "
+                    f"damage and be knocked {{@condition {condition}}}."],
+    }
+
+
 def build_combatant(j, cid, faction, pos):
     return Combatant.from_monster_json(j, cid=cid, faction=faction, position=pos)
 

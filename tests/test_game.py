@@ -89,3 +89,50 @@ def test_legendary_window_opens_after_a_turn():
         if g.is_over:
             break
     assert saw_legendary
+
+
+def test_no_legendary_window_after_own_turn():
+    """A legendary creature must not get a legendary window immediately after its
+    own turn -- only at the end of *other* creatures' turns."""
+    boss = Combatant.from_monster_json(
+        monster_json(name="Boss", hp=200, legendary=[melee_attack(name="Tail")]), "boss", "mon", (5, 5)
+    )
+    p1 = Combatant.from_monster_json(monster_json(name="P1", hp=200), "p1", "pc", (6, 5))
+    p2 = Combatant.from_monster_json(monster_json(name="P2", hp=200), "p2", "pc", (5, 6))
+    g = MarkovGame(Grid(20, 20), [boss, p1, p2], rng=random.Random(3))
+
+    prev = None
+    for _ in range(60):
+        actor, legendary = g.current_decider()
+        # never a boss legendary window directly after the boss's own main turn
+        assert not (prev == ("boss", False) and (actor.cid, legendary) == ("boss", True))
+        prev = (actor.cid, legendary)
+        intents = g.legal_intents()
+        g.step(intents[0] if intents else None)
+        if g.is_over:
+            break
+
+
+def test_legendary_budget_not_refreshed_mid_round():
+    """The boss may spend its legendary budget at most once per round-worth of
+    other creatures' turns; it must not silently refresh between those windows."""
+    boss = Combatant.from_monster_json(
+        monster_json(name="Boss", hp=400, legendary=[melee_attack(name="Tail")]), "boss", "mon", (5, 5)
+    )
+    pcs = [Combatant.from_monster_json(monster_json(name=f"P{i}", hp=400), f"p{i}", "pc", (6 + i, 5))
+           for i in range(3)]
+    g = MarkovGame(Grid(40, 40), [boss, *pcs], rng=random.Random(1))
+
+    # Tail costs 1 LA, budget is 3 -> at most 3 legendary attacks between two of the
+    # boss's own turns. Drive everyone to always take their first legal action.
+    legendary_attacks = 0
+    start_round = g.round_number
+    guard = 0
+    while not g.is_over and g.round_number < start_round + 1 and guard < 200:
+        guard += 1
+        actor, legendary = g.current_decider()
+        intents = g.legal_intents()
+        info = g.step(intents[0] if intents else None)
+        if info.legendary and info.outcomes:
+            legendary_attacks += 1
+    assert legendary_attacks <= 3
