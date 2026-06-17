@@ -1,0 +1,25 @@
+[package]
+name = "dnd_combat"
+version = "0.1.0"
+edition = "2021"
+description = "D&D 5e grid combat engine — Rust port of grid_env"
+
+[features]
+default = []
+training = ["rayon"]
+python = ["pyo3"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rand = { version = "0.8", features = ["small_rng"] }
+flate2 = "1"
+rayon = { version = "1", optional = true }
+pyo3 = { version = "0.22", optional = true, features = ["extension-module"] }
+
+[dev-dependencies]
+pretty_assertions = "1"
+
+[lib]
+name = "dnd_combat"
+crate-type = ["lib", "cdylib"]
