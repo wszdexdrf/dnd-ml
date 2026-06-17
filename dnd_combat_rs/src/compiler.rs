@@ -254,7 +254,9 @@ fn compile_action(action_json: &serde_json::Value, is_legendary: bool) -> Option
     // Parse save DC: {@dc N}
     if let Some(dc) = parse_tag_int(&entries, "{@dc ") {
         action.save_dc = dc;
-        action.is_save = true;
+        // A roll that is *also* an attack (a rider save on a hit) is not a
+        // standalone save action — matches grid_env's `is_save` property.
+        action.is_save = !action.is_attack;
         action.save_ability = extract_save_ability(&lower);
     }
 

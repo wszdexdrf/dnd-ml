@@ -374,11 +374,13 @@ fn best_melee_anchor(
     let reach_sq = reach / FEET_PER_SQUARE;
 
     let mut best: Option<(Cell, PathResult)> = None;
-    let mut best_key = (i32::MAX, i32::MAX);
+    // Prefer fewest OAs, then least movement; anchor coords break ties
+    // deterministically (reach_map is a HashMap with randomized order).
+    let mut best_key = (i32::MAX, i32::MAX, i32::MAX, i32::MAX);
 
     for (anchor, path) in reach_map {
         if anchor_in_reach(actor, *anchor, enemy, reach_sq) {
-            let key = (path.provokers.len() as i32, path.real_cost);
+            let key = (path.provokers.len() as i32, path.real_cost, anchor.0, anchor.1);
             if key < best_key {
                 best_key = key;
                 best = Some((*anchor, path.clone()));
@@ -403,12 +405,13 @@ fn anchor_in_reach(actor: &Combatant, anchor: Cell, enemy: &Combatant, reach_sq:
 
 fn ranged_legal(actor: &Combatant, enemy: &Combatant, action: &CompiledAction, grid: &mut Grid) -> bool {
     let dist = creature_distance(actor, enemy);
+    // range_long/range_normal are already in feet, as is creature_distance.
     let max_range = if action.range_long > 0 {
         action.range_long
     } else {
         action.range_normal
     };
-    if max_range > 0 && dist > max_range * FEET_PER_SQUARE {
+    if max_range > 0 && dist > max_range {
         return false;
     }
     let (a_cell, e_cell) = nearest_pair(actor, enemy);
@@ -496,11 +499,15 @@ fn area_intents(
             }
             let mut sorted_key = hit_e.clone();
             sorted_key.sort();
-            let cand = (path.real_cost, path.provokers.len());
             let entry = best.get(&sorted_key);
             let better = match entry {
                 None => true,
-                Some(existing) => cand < (existing.0, existing.1),
+                Some(existing) => {
+                    // cheapest cost, then fewest OAs; anchor coords break ties so
+                    // selection is deterministic despite HashMap iteration order.
+                    (path.real_cost, path.provokers.len(), anchor.0, anchor.1)
+                        < (existing.0, existing.1, existing.2 .0, existing.2 .1)
+                }
             };
             if better {
                 best.insert(
@@ -710,7 +717,7 @@ fn movement_intents(
         let enemy = &combatants[enemy_idx];
         if let Some((dest, path)) = reach_map
             .iter()
-            .min_by_key(|(anchor, _)| anchor_distance(actor, **anchor, enemy))
+            .min_by_key(|(anchor, _)| (anchor_distance(actor, **anchor, enemy), anchor.0, anchor.1))
         {
             if seen_dest.contains(dest) {
                 continue;
@@ -739,7 +746,7 @@ fn movement_intents(
     let nearest = &combatants[nearest_enemy_idx];
     if let Some((dest, path)) = reach_map
         .iter()
-        .max_by_key(|(anchor, _)| anchor_distance(actor, **anchor, nearest))
+        .max_by_key(|(anchor, _)| (anchor_distance(actor, **anchor, nearest), anchor.0, anchor.1))
     {
         if *dest != actor.position {
             let mut ann = format!("move {} ft away", path.real_cost);
@@ -844,21 +851,25 @@ fn best_cover_cell(
 
     for (anchor, path) in reach_map {
         let cover = grid.cover_between(*anchor, enemy.position);
-        let val = cover.ac_bonus();
         if cover == Cover::Total {
             continue; // Don't hide behind total cover
         }
-        if val > best_val {
+        let val = cover.ac_bonus();
+        if val <= 0 {
+            continue;
+        }
+        // Highest cover; smaller anchor wins ties for deterministic selection.
+        let better = match &best {
+            None => true,
+            Some((ba, _, _)) => val > best_val || (val == best_val && (anchor.0, anchor.1) < (ba.0, ba.1)),
+        };
+        if better {
             best_val = val;
             best = Some((*anchor, path.clone(), cover));
         }
     }
 
-    if best_val <= 0 {
-        None
-    } else {
-        best
-    }
+    best
 }
 
 // -- legendary actions -----------------------------------------------------
@@ -890,7 +901,8 @@ fn legendary_intents(
             for &enemy_idx in &enemies {
                 let enemy = &combatants[enemy_idx];
                 let in_range = if action.is_melee {
-                    creature_distance(actor, enemy) <= action.reach * FEET_PER_SQUARE
+                    // reach and creature_distance are both in feet.
+                    creature_distance(actor, enemy) <= action.reach
                 } else {
                     ranged_legal(actor, enemy, action, &mut grid_clone)
                 };

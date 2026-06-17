@@ -236,6 +236,9 @@ impl MarkovGame {
                         if !self.combatants[target_idx].is_alive() {
                             break;
                         }
+                        let flanking = self.flanking_enabled
+                            && comp.is_melee
+                            && crate::resolver::is_flanking(&self.combatants, actor_idx, target_idx);
                         let (attacker, target) = Self::two_mut(&mut self.combatants, actor_idx, target_idx);
                         let out = resolve_attack(
                             &mut self.rng,
@@ -243,6 +246,7 @@ impl MarkovGame {
                             attacker,
                             target,
                             comp,
+                            flanking,
                         );
                         self.log.push(out.clone());
                         info.damage_dealt += out.damage;
@@ -334,6 +338,9 @@ impl MarkovGame {
                 None => continue,
             };
             self.combatants[provoker_idx].reaction_used = true;
+            let flanking = self.flanking_enabled
+                && oa_action.is_melee
+                && crate::resolver::is_flanking(&self.combatants, provoker_idx, actor_idx);
             let (provoker, actor) = Self::two_mut(&mut self.combatants, provoker_idx, actor_idx);
             let out = resolve_attack(
                 &mut self.rng,
@@ -341,6 +348,7 @@ impl MarkovGame {
                 provoker,
                 actor,
                 &oa_action,
+                flanking,
             );
             info.damage_taken += out.damage;
             info.opportunity_attacks.push(out.clone());
@@ -378,17 +386,15 @@ impl MarkovGame {
         }
     }
 
-    fn check_kills(&self, info: &mut StepInfo) {
-        let actor_faction = &info.faction;
-        for c in &self.combatants {
-            if &c.faction != actor_faction && !c.is_alive() {
-                // Count kills (simplified - in full version tracks _counted_dead flag)
+    fn check_kills(&mut self, info: &mut StepInfo) {
+        let actor_faction = info.faction.clone();
+        for c in &mut self.combatants {
+            // Count each enemy death exactly once, the step in which it happens.
+            if c.faction != actor_faction && !c.is_alive() && !c.counted_dead {
+                c.counted_dead = true;
                 info.kills += 1;
             }
         }
-        // Reset to only count new kills this step
-        // TODO: proper kill tracking with _counted_dead flag
-        info.kills = 0;
     }
 
     // -- turn loop ---
@@ -526,5 +532,79 @@ impl MarkovGame {
             }
         }
         best
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::combatant::{empty_statblock, Stats};
+
+    fn combatant(cid: &str, faction: &str) -> Combatant {
+        Combatant::new(
+            cid.into(),
+            cid.into(),
+            faction.into(),
+            20,
+            12,
+            Stats { str_: 10, dex: 10, con: 10, int: 10, wis: 10, cha: 10 },
+            30,
+            "M".into(),
+            1.0,
+            empty_statblock(),
+        )
+    }
+
+    fn blank_info(faction: &str) -> StepInfo {
+        StepInfo {
+            actor: String::new(),
+            faction: faction.into(),
+            legendary: false,
+            damage_dealt: 0,
+            damage_taken: 0,
+            conditions_inflicted: 0,
+            resources_spent: 0,
+            kills: 0,
+            round: 1,
+            done: false,
+            winner_faction: None,
+            outcomes: Vec::new(),
+            opportunity_attacks: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn kills_counted_once_per_death() {
+        let grid = Grid::new(10, 10);
+        let a = combatant("boss", "monster");
+        let b = combatant("pc0", "party");
+        let mut game = MarkovGame::new(grid, vec![a, b], 1, false);
+
+        // Kill the party member.
+        game.combatants[1].current_hp = 0;
+
+        // From the monster's perspective, the dead party member is one kill...
+        let mut info1 = blank_info("monster");
+        game.check_kills(&mut info1);
+        assert_eq!(info1.kills, 1);
+
+        // ...but it is never tallied a second time.
+        let mut info2 = blank_info("monster");
+        game.check_kills(&mut info2);
+        assert_eq!(info2.kills, 0);
+    }
+
+    #[test]
+    fn no_kill_for_own_faction_death() {
+        let grid = Grid::new(10, 10);
+        let a = combatant("boss", "monster");
+        let b = combatant("pc0", "party");
+        let mut game = MarkovGame::new(grid, vec![a, b], 1, false);
+        game.combatants[1].current_hp = 0;
+
+        // The party actor does not "kill" its own dead member.
+        let mut info = blank_info("party");
+        game.check_kills(&mut info);
+        assert_eq!(info.kills, 0);
     }
 }

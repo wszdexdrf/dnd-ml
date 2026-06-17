@@ -49,6 +49,11 @@ pub struct Combatant {
     pub action_uses: std::collections::HashMap<String, i32>,
     pub recharge_ready: std::collections::HashMap<String, bool>,
     pub condition_tracker: ConditionTracker,
+
+    /// True once this combatant's death has been tallied into a StepInfo's kill
+    /// count, so a kill is counted exactly once. Mirrors grid_env's `_counted_dead`.
+    #[serde(default)]
+    pub counted_dead: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -120,6 +125,7 @@ impl Combatant {
             action_uses: std::collections::HashMap::new(),
             recharge_ready: std::collections::HashMap::new(),
             condition_tracker: ConditionTracker::new(),
+            counted_dead: false,
         };
         c.init_resources();
         c
@@ -170,7 +176,10 @@ impl Combatant {
     // -- stats --
 
     pub fn modifier(&self, stat: &str) -> i32 {
-        (self.stats.get(stat) - 10) / 2
+        // Floor division so odd scores below 10 round toward -inf, matching 5e
+        // (and grid_env's `math.floor((stat-10)/2)`). Plain `/` truncates toward
+        // zero, giving STR 7 a -1 instead of the correct -2.
+        (self.stats.get(stat) - 10).div_euclid(2)
     }
 
     pub fn save_mod(&self, stat: &str) -> i32 {
@@ -321,6 +330,7 @@ impl Combatant {
         self.temp_hp = 0;
         self.reaction_used = false;
         self.concentrating_on = None;
+        self.counted_dead = false;
         self.condition_tracker.clear();
         self.action_uses.clear();
         self.recharge_ready.clear();
@@ -474,4 +484,80 @@ fn extract_condition_immunities(json: &serde_json::Value) -> Vec<String> {
         }
     }
     out
+}
+
+#[cfg(test)]
+pub(crate) fn empty_statblock() -> CompiledStatblock {
+    CompiledStatblock {
+        actions: Vec::new(),
+        legendary_actions: Vec::new(),
+        multiattack: Vec::new(),
+        legendary_action_budget: 0,
+        legendary_resistances: 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn with_stat(stat: &str, val: i32) -> Combatant {
+        let mut stats = Stats {
+            str_: 10,
+            dex: 10,
+            con: 10,
+            int: 10,
+            wis: 10,
+            cha: 10,
+        };
+        match stat {
+            "str" => stats.str_ = val,
+            "dex" => stats.dex = val,
+            "con" => stats.con = val,
+            "int" => stats.int = val,
+            "wis" => stats.wis = val,
+            "cha" => stats.cha = val,
+            _ => {}
+        }
+        Combatant::new(
+            "a".into(),
+            "A".into(),
+            "x".into(),
+            10,
+            12,
+            stats,
+            30,
+            "M".into(),
+            1.0,
+            empty_statblock(),
+        )
+    }
+
+    #[test]
+    fn modifier_floors_toward_negative_infinity() {
+        // 5e: floor((score-10)/2). Plain truncating division gets odd sub-10 wrong.
+        assert_eq!(with_stat("str", 7).modifier("str"), -2);
+        assert_eq!(with_stat("str", 5).modifier("str"), -3);
+        assert_eq!(with_stat("str", 9).modifier("str"), -1);
+        assert_eq!(with_stat("str", 8).modifier("str"), -1);
+        assert_eq!(with_stat("str", 1).modifier("str"), -5);
+        // Non-negative cases unchanged.
+        assert_eq!(with_stat("str", 10).modifier("str"), 0);
+        assert_eq!(with_stat("str", 13).modifier("str"), 1);
+        assert_eq!(with_stat("str", 16).modifier("str"), 3);
+        assert_eq!(with_stat("str", 20).modifier("str"), 5);
+    }
+
+    #[test]
+    fn damage_multiplier_resist_immune_vuln() {
+        let mut c = with_stat("str", 10);
+        c.damage_resist = vec!["fire".into()];
+        c.damage_immune = vec!["poison".into()];
+        c.damage_vuln = vec!["cold".into()];
+        assert_eq!(c.damage_multiplier(Some("fire")), 0.5);
+        assert_eq!(c.damage_multiplier(Some("poison")), 0.0);
+        assert_eq!(c.damage_multiplier(Some("cold")), 2.0);
+        assert_eq!(c.damage_multiplier(Some("acid")), 1.0);
+        assert_eq!(c.damage_multiplier(None), 1.0);
+    }
 }
