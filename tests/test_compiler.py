@@ -46,6 +46,33 @@ def test_multiattack_flagged_not_parse_ok():
     assert not ca.parse_ok
 
 
+def test_multiattack_attacks_with_weapon_phrasing():
+    # Goblin Boss phrasing: weapon named after "attacks with its ..."
+    ca = compile_action({
+        "name": "Multiattack",
+        "entries": ["The goblin makes two attacks with its scimitar. "
+                    "The second attack has disadvantage."],
+    })
+    assert ca.is_multiattack
+    assert ca.multiattack_options == [["scimitar", "scimitar"]]
+
+
+def test_multiattack_generic_melee_keeps_count():
+    # No weapon named: keep the "melee" marker per attack so callers honour the count
+    ca = compile_action({"name": "Multiattack", "entries": ["The knight makes two melee attacks."]})
+    assert ca.multiattack_options == [["melee", "melee"]]
+
+
+def test_multiattack_alternative_routines_split():
+    # "or two maul attacks" is a separate routine; "or its longbow" is a weapon choice
+    ca = compile_action({"name": "Multiattack",
+                         "entries": ["The Dao makes two fist attacks or two maul attacks."]})
+    assert ca.multiattack_options == [["fist", "fist"], ["maul", "maul"]]
+    ca2 = compile_action({"name": "Multiattack",
+                          "entries": ["The orc makes two attacks with its greataxe or its spear."]})
+    assert ca2.multiattack_options == [["greataxe", "greataxe"]]
+
+
 def test_conditional_clause_marks_not_parse_ok():
     ca = compile_action({
         "name": "Gaze",

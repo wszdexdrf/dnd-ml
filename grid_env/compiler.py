@@ -75,9 +75,12 @@ class CompiledAction:
     # metadata
     is_multiattack: bool = False
     multiattack_text: str | None = None
-    # ordered weapon keywords the multiattack resolves, e.g. ["bite", "claw", "claw"];
-    # empty if the prose could not be parsed (callers fall back to one of each weapon)
-    multiattack_components: list[str] = field(default_factory=list)
+    # alternative attack routines, each an ordered list of weapon keywords (or the
+    # generic markers "melee"/"ranged" when no weapon is named), e.g. a Dao's
+    # "two fist attacks or two maul attacks" -> [["fist", "fist"], ["maul", "maul"]].
+    # Each branch becomes its own legal Multiattack action; empty if the prose could
+    # not be parsed (callers then fall back to one of each weapon).
+    multiattack_options: list[list[str]] = field(default_factory=list)
     parse_ok: bool = True
     raw_text: str = ""
 
@@ -131,34 +134,76 @@ _LEG_COST_RE = re.compile(r"costs?\s+(\d+)\s+actions?", re.IGNORECASE)
 
 _NUM_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
               "seven": 7, "eight": 8, "nine": 9, "ten": 10}
-# "one with its bite", "two with its claws", "three Greatsword attacks"
+_NUM_ALT = r"one|two|three|four|five|six|seven|eight|nine|ten|\d+"
+# A multiattack component: a count, an optional "melee"/"ranged" qualifier, and the
+# attack noun. Handles "one with its bite", "two with its claws", "three Greatsword
+# attacks", "two attacks with its scimitar", "two melee attacks", and
+# "two ranged attacks with its daggers" (qualifier kept only when no weapon follows).
 _MULTIATTACK_RE = re.compile(
-    r"\b(one|two|three|four|five|six|seven|eight|nine|ten|\d+)\b"
-    r"(?:\s+with\s+(?:its|his|her|their)\s+|\s+)([A-Za-z]+)\s*(?:attacks?)?",
+    rf"\b({_NUM_ALT})\b"
+    r"(?:\s+(melee|ranged))?"
+    r"(?:\s+attacks?\s+with\s+(?:its|his|her|their)\s+"
+    r"|\s+with\s+(?:its|his|her|their)\s+|\s+)([A-Za-z]+)\s*(?:attacks?)?",
     re.IGNORECASE,
 )
+# Routine-level alternatives ("...or two maul attacks", "Alternatively, ..."). A
+# bare "or" only splits when it introduces another routine (a count / "uses" /
+# "makes" / "it"); "claws or greatsword" and "longsword or its longbow" are weapon
+# choices within one attack and must stay together.
+_BRANCH_SPLIT_RE = re.compile(
+    r"\.\s+Or\b"
+    r"|\bAlternatively\b,?"
+    rf"|\bor\b(?=\s+(?:{_NUM_ALT}|uses?|it|makes)\b)",
+    re.IGNORECASE,
+)
+_MULTIATTACK_STOPWORDS = {
+    "with", "its", "his", "her", "their", "and", "attack", "attacks", "of", "the",
+    "spell", "spells", "cast", "casts", "use", "uses",
+}
 
 
 def _parse_multiattack_components(text: str) -> list[str]:
-    """Best-effort parse of multiattack prose into an ordered list of singular
-    weapon keywords, e.g. "one with its bite and two with its claws" ->
-    ["bite", "claw", "claw"]. Returns [] if nothing parseable is found."""
-    # only the clause that lists the attacks ("...makes three attacks: ...")
-    tail = re.split(r"\battacks?\b\s*[:,]", text, maxsplit=1)
+    """Best-effort parse of a single multiattack routine into an ordered list of
+    singular weapon keywords, e.g. "one with its bite and two with its claws" ->
+    ["bite", "claw", "claw"]. When no weapon is named, the generic "melee"/"ranged"
+    qualifier is kept instead ("two melee attacks" -> ["melee", "melee"]) so callers
+    can honour the attack count. Returns [] if nothing parseable is found."""
+    # drop substitution clauses ("...in place of one X attack") that name a weapon
+    # only to describe a swap, not an extra attack
+    text = re.split(r"\b(?:in place of|instead of|instead|can replace|replaces?)\b", text)[0]
+    # only the clause that enumerates the attacks ("...makes three attacks: ..." or
+    # "...three melee attacks—one with its snake hair and...")
+    tail = re.split(r"\battacks?\b\s*[:—]", text, maxsplit=1)
     clause = tail[1] if len(tail) > 1 else text
     components: list[str] = []
-    for count_raw, word in _MULTIATTACK_RE.findall(clause):
+    for count_raw, kind, word in _MULTIATTACK_RE.findall(clause):
         word = word.lower()
-        if word in {"with", "its", "his", "her", "their", "and", "attack", "attacks", "of", "the"}:
+        if word in _MULTIATTACK_STOPWORDS:
+            # no weapon noun -> fall back to the generic melee/ranged marker, if any
+            keyword = kind.lower() if kind else None
+        else:
+            keyword = word[:-1] if word.endswith("s") else word  # claws -> claw
+        if not keyword:
             continue
         count = _NUM_WORDS.get(count_raw.lower())
         if count is None:
             count = int(count_raw) if count_raw.isdigit() else 0
         if count <= 0:
             continue
-        keyword = word[:-1] if word.endswith("s") else word  # claws -> claw
         components.extend([keyword] * count)
     return components
+
+
+def _parse_multiattack_options(text: str) -> list[list[str]]:
+    """Split multiattack prose into alternative routines ("two fist attacks or two
+    maul attacks") and parse each into its own component list. Returns one list per
+    branch that parsed to something; [] if none did."""
+    options: list[list[str]] = []
+    for branch in _BRANCH_SPLIT_RE.split(text):
+        comps = _parse_multiattack_components(branch)
+        if comps:
+            options.append(comps)
+    return options
 
 
 def _clean_name(raw: str) -> str:
@@ -179,7 +224,7 @@ def compile_action(action_json: dict, cost: Cost = Cost.ACTION) -> CompiledActio
     if name.lower() == "multiattack":
         ca.is_multiattack = True
         ca.multiattack_text = text
-        ca.multiattack_components = _parse_multiattack_components(text)
+        ca.multiattack_options = _parse_multiattack_options(text)
         ca.parse_ok = False
         return ca
 

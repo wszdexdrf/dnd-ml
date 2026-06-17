@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from grid_env.compiler import CompiledAction, Targeting
+from grid_env.dice import average_damage
 from grid_env.grid import Cover
 from grid_env.pathfinding import PathResult, dijkstra
 from grid_env.resolver import creature_distance
@@ -104,24 +105,53 @@ def _attack_intents(
 ) -> list[Intent]:
     intents: list[Intent] = []
 
-    # If the monster has a Multiattack, model it as one bundle that resolves all
-    # of its single-target weapon attacks against the chosen target (best-effort;
-    # multiattack prose is hand-curated territory).
+    # If the monster has a Multiattack, model each parsed alternative routine as its
+    # own bundle (best-effort; multiattack prose is hand-curated territory). A Dao's
+    # "two fist attacks or two maul attacks" thus surfaces as two separate intents.
     if multiattack and weapon_attacks:
-        melee_comps = _multiattack_components(multiattack, weapon_attacks, melee=True)
-        if melee_comps:
-            best = _best_melee_anchor(game, actor, enemy, melee_comps, reach_map)
-            if best is not None:
-                anchor, path, action = best
+        options = multiattack.multiattack_options
+        multi = len(options) > 1
+        ranged_in_routine: set[str] = set()  # weapons already covered by a ranged branch
+        if options:
+            for option in options:
+                comps = _resolve_option(option, weapon_attacks)
+                if not comps:
+                    continue
+                if all(c.is_ranged for c in comps):
+                    if _ranged_legal(game, actor, enemy, comps[0]):
+                        intents.append(_make_attack_intent(
+                            game, actor, enemy, actor.position, reach_map[actor.position],
+                            comps, multiattack, _multiattack_label(comps, multi),
+                        ))
+                        ranged_in_routine.update(c.name for c in comps)
+                    continue
+                best = _best_melee_anchor(game, actor, enemy, comps, reach_map)
+                if best is not None:
+                    anchor, path, _ = best
+                    intents.append(_make_attack_intent(
+                        game, actor, enemy, anchor, path, comps, multiattack,
+                        _multiattack_label(comps, multi),
+                    ))
+        else:
+            # prose did not parse: fall back to one of each melee weapon
+            melee_comps = [a for a in weapon_attacks if a.is_melee]
+            if melee_comps:
+                best = _best_melee_anchor(game, actor, enemy, melee_comps, reach_map)
+                if best is not None:
+                    anchor, path, _ = best
+                    intents.append(_make_attack_intent(
+                        game, actor, enemy, anchor, path, melee_comps, multiattack, "Multiattack",
+                    ))
+        # A creature may forgo Multiattack to make a single normal attack. Offer each
+        # ranged weapon not already part of a ranged routine as a lone ranged attack
+        # (e.g. a Goblin Boss throwing one javelin), labelled by the weapon itself.
+        for action in weapon_attacks:
+            if (action.is_ranged and action.name not in ranged_in_routine
+                    and _ranged_legal(game, actor, enemy, action)):
                 intents.append(_make_attack_intent(
-                    game, actor, enemy, anchor, path, melee_comps, multiattack, "Multiattack",
+                    game, actor, enemy, actor.position, reach_map[actor.position],
+                    [action], action, action.name,
                 ))
-        ranged_comps = [a for a in weapon_attacks if a.is_ranged]
-        if ranged_comps and _ranged_legal(game, actor, enemy, ranged_comps[0]):
-            intents.append(_make_attack_intent(
-                game, actor, enemy, actor.position, reach_map[actor.position],
-                ranged_comps, multiattack, "Multiattack (ranged)",
-            ))
         return intents
 
     # otherwise, one bundle per usable weapon attack
@@ -138,24 +168,46 @@ def _attack_intents(
     return intents
 
 
-def _multiattack_components(
-    multiattack: CompiledAction, weapon_attacks: list[CompiledAction], melee: bool,
+def _resolve_option(
+    option: list[str], weapon_attacks: list[CompiledAction],
 ) -> list[CompiledAction]:
-    """Resolve the multiattack's parsed prose ("one bite, two claws") into the
-    concrete, repeated weapon actions to roll. Falls back to one of each available
-    weapon (of the requested melee/ranged kind) when the prose did not parse or no
-    keyword matched a usable weapon."""
+    """Resolve one parsed multiattack routine ("one bite, two claws") into the
+    concrete, repeated weapon actions to roll. A generic "melee"/"ranged" marker
+    (from prose like "two melee attacks") resolves to the hardest-hitting weapon of
+    that kind, repeated per the parsed count. Keywords that match no usable weapon
+    are dropped."""
+    comps: list[CompiledAction] = []
+    for keyword in option:
+        if keyword in ("melee", "ranged"):
+            rep = _representative_weapon(weapon_attacks, melee=keyword == "melee")
+            if rep is not None:
+                comps.append(rep)
+            continue
+        match = next((a for a in weapon_attacks if keyword in a.name.lower()), None)
+        if match is not None:
+            comps.append(match)
+    return comps
+
+
+def _representative_weapon(
+    weapon_attacks: list[CompiledAction], melee: bool,
+) -> CompiledAction | None:
     pool = [a for a in weapon_attacks if (a.is_melee if melee else a.is_ranged)]
-    spec = multiattack.multiattack_components
-    if spec:
-        comps: list[CompiledAction] = []
-        for keyword in spec:
-            match = next((a for a in pool if keyword in a.name.lower()), None)
-            if match is not None:
-                comps.append(match)
-        if comps:
-            return comps
-    return pool
+    if not pool:
+        return None
+    return max(pool, key=lambda a: average_damage(a.damage_formula))
+
+
+def _multiattack_label(comps: list[CompiledAction], multi: bool) -> str:
+    """Label a multiattack bundle. With a single routine the plain "Multiattack" name
+    suffices; competing routines are disambiguated by their distinct weapon names."""
+    if not multi:
+        return "Multiattack"
+    names: list[str] = []
+    for c in comps:
+        if c.name not in names:
+            names.append(c.name)
+    return f"Multiattack ({'/'.join(names)})"
 
 
 def _best_melee_anchor(

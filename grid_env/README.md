@@ -24,8 +24,26 @@ actions/resistances, concentration, and many combatants across factions.
 | 3 | `actions.py` | factored `(action, target, implied-movement)` bundles + pure-movement intents = the legal-action mask |
 | 3 | `observation.py` | structured XML observation (statblock, combatants, terrain, enumerated legal actions) |
 | 3 | `env.py` | `CombatEnv.reset/step` (manual or single-agent-with-opponent modes) |
-| 4 | `opponents.py` | utility heuristic policy, tiers T0–T2 + softmax-τ knob |
+| 4 | `opponents.py` | utility heuristic policy, capability tiers T0–T4 + softmax-τ knob |
 | 4 | `scenario.py` | scenario = serialized state; generator with terrain/resource randomization |
+
+### Opponent difficulty: two orthogonal knobs
+
+Difficulty is a **capability tier** (a strict superset ladder of what the policy
+reasons about) crossed with a **softmax temperature τ** over the resulting
+utilities (lower τ = sharper exploitation; the *hard* extreme is τ→0 / argmax).
+
+| Tier | Adds | Regime |
+|-----:|------|--------|
+| T0 | random legal action | scoring |
+| T1 | greedy expected *raw* damage, nearest target | scoring |
+| T2 | target prioritization (focus low eff-HP / casters) | scoring |
+| T3 | exploit weaknesses: resist/vuln matchups, dump-stat saves, skip immune conditions | scoring |
+| T4 | resource economy: bank limited/recharge AoE for high-value moments | scoring |
+| T5+ | *planned*: tempo/control discipline, positioning, team coordination (blackboard), 2–3 ply expectimax, MCTS | blackboard / search |
+
+Lower tiers are deliberately naive — type matchups and save odds only switch on
+at T3 — so each rung is observably stronger than the last.
 
 ## Run the tests
 

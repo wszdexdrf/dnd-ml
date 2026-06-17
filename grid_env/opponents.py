@@ -21,10 +21,13 @@ if TYPE_CHECKING:
     from grid_env.combatant import Combatant
     from grid_env.game import MarkovGame
 
-# capability tiers (superset ladder)
+# capability tiers (superset ladder); each tier is a strict superset of the last
 T0_RANDOM = 0       # uniform random legal action
-T1_GREEDY = 1       # greedy expected damage, nearest target
+T1_GREEDY = 1       # greedy expected (raw) damage, nearest target
 T2_PRIORITY = 2     # + target prioritization (focus low effective-HP / casters)
+T3_WEAKNESS = 3     # + exploit weaknesses: resist/vuln matchups, dump-stat saves,
+                    #   don't bank on conditions the target is immune to
+T4_RESOURCE = 4     # + resource economy: bank limited/recharge AoE for good moments
 
 
 class UtilityPolicy:
@@ -57,6 +60,8 @@ class UtilityPolicy:
             for cid in intent.target_ids:
                 tgt = game.by_id(cid)
                 ev = average_damage(intent.action.damage_formula) if intent.action else 0.0
+                if self.tier >= T3_WEAKNESS and intent.action:
+                    ev *= tgt.damage_multiplier(intent.action.damage_type)
                 # failed-save probability proxy
                 p_fail = self._save_fail_prob(tgt, intent.action)
                 v = ev * p_fail
@@ -64,7 +69,7 @@ class UtilityPolicy:
                     v *= self._priority(game, tgt)
                 u += v
             u -= len(intent.ally_ids) * 5.0  # avoid friendly fire
-            return u
+            return u * self._resource_factor(intent)
         if intent.kind == "move":
             # mild positive for closing on the nearest enemy; OAs are bad
             enemies = [e for e in game.enemies_of(actor) if e.is_alive]
@@ -83,18 +88,38 @@ class UtilityPolicy:
             p_hit = max(0.05, min(0.95, (21 - need) / 20.0))
         else:
             p_hit = self._save_fail_prob(target, comp)
-        ev = average_damage(comp.damage_formula) * target.damage_multiplier(comp.damage_type)
-        value = p_hit * ev
-        if comp.condition:
+        # T3+ reads the target's resist/immune/vuln; below that the policy swings
+        # for raw damage and ignores type matchups.
+        mult = target.damage_multiplier(comp.damage_type) if self.tier >= T3_WEAKNESS else 1.0
+        value = p_hit * average_damage(comp.damage_formula) * mult
+        if comp.condition and not self._condition_wasted(target, comp.condition):
             value += p_hit * 6.0  # control is worth a chunk of tempo
         return value
+
+    def _condition_wasted(self, target: Combatant, condition: str) -> bool:
+        """T3+ knows not to value a condition the target is immune to."""
+        return self.tier >= T3_WEAKNESS and target.is_immune_to_condition(condition)
 
     def _save_fail_prob(self, target: Combatant, action) -> float:
         if action is None or action.save_dc is None:
             return 0.5
+        if self.tier < T3_WEAKNESS:
+            return 0.5  # naive: every save is a coin flip, dump stats unexploited
         ability = action.save_ability or "dex"
         need = action.save_dc - target.save_mod(ability)
         return max(0.05, min(0.95, (need - 1) / 20.0))
+
+    def _is_limited(self, action) -> bool:
+        return action is not None and (action.recharge_min is not None or action.max_uses is not None)
+
+    def _resource_factor(self, intent: Intent) -> float:
+        """T4 economy: damp spending a limited (recharge / X-per-day) area action on
+        too few targets, so the boss banks its breath weapon for a worthwhile moment."""
+        if self.tier < T4_RESOURCE:
+            return 1.0
+        if intent.kind == "area" and self._is_limited(intent.action):
+            return 0.3 + 0.7 * min(1.0, len(intent.target_ids) / 2.0)
+        return 1.0
 
     def _priority(self, game: MarkovGame, target: Combatant) -> float:
         """Focus low effective-HP and casters/healers (higher multiplier)."""
