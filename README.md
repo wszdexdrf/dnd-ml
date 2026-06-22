@@ -1,6 +1,9 @@
 # dnd-rl — D&D 5e combat as a multi-agent learning environment
 
 ![Status: WIP](https://img.shields.io/badge/status-WIP-orange)
+[![Live demo](https://img.shields.io/badge/demo-play%20online-brightgreen)](https://website-9hu.pages.dev/demo/dnd-combat)
+
+> **▶ [Try the playable demo](https://website-9hu.pages.dev/demo/dnd-combat)** — a small static front-end for the combat environment, hosted on Cloudflare Pages.
 
 A research codebase for teaching machines to fight well in **Dungeons & Dragons 5e**
 tactical combat. It pairs two things:
@@ -123,6 +126,8 @@ need the Monster Manual JSON **skip** automatically when it is absent.
 ## Quickstart
 
 ### Play a fight yourself
+
+No setup needed for a quick look — **[try it in the browser](https://website-9hu.pages.dev/demo/dnd-combat)**. To run locally:
 
 The human endpoint shows the **exact** XML observation an agent sees and takes an
 integer action id:
