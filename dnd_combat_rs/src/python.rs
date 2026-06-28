@@ -116,7 +116,7 @@ impl CombatEnv {
 
     /// Step the environment with the given action index.
     /// Returns a dict with step info.
-    fn step(&mut self, py: Python<'_>, action_idx: usize) -> PyResult<PyObject> {
+    fn step<'a>(&mut self, py: Python<'a>, action_idx: usize) -> PyResult<Bound<'a, PyAny>> {
         if self.cached_intents.is_empty() {
             self.cached_intents = self.game.legal_intents();
         }
@@ -124,7 +124,7 @@ impl CombatEnv {
         let info = self.game.step(intent.as_ref());
         self.cached_intents.clear();
 
-        let dict = PyDict::new_bound(py);
+        let dict = PyDict::new(py);
         dict.set_item("actor", &info.actor)?;
         dict.set_item("faction", &info.faction)?;
         dict.set_item("legendary", info.legendary)?;
@@ -136,12 +136,12 @@ impl CombatEnv {
         dict.set_item("round", info.round)?;
         dict.set_item("done", info.done)?;
         dict.set_item("winner_faction", info.winner_faction)?;
-        Ok(dict.into())
+        Ok(dict.into_any())
     }
 
     /// Step with AI policy (for the opponent's turn).
     /// Automatically selects an action using the built-in policy.
-    fn step_ai(&mut self, py: Python<'_>) -> PyResult<PyObject> {
+    fn step_ai<'a>(&mut self, py: Python<'a>) -> PyResult<Bound<'a, PyAny>> {
         let intents = self.game.legal_intents();
         if intents.is_empty() {
             return Err(pyo3::exceptions::PyRuntimeError::new_err("No legal actions"));
@@ -153,7 +153,7 @@ impl CombatEnv {
         let info = self.game.step(intent);
         self.cached_intents.clear();
 
-        let dict = PyDict::new_bound(py);
+        let dict = PyDict::new(py);
         dict.set_item("actor", &info.actor)?;
         dict.set_item("faction", &info.faction)?;
         dict.set_item("legendary", info.legendary)?;
@@ -165,7 +165,7 @@ impl CombatEnv {
         dict.set_item("round", info.round)?;
         dict.set_item("done", info.done)?;
         dict.set_item("winner_faction", info.winner_faction)?;
-        Ok(dict.into())
+        Ok(dict.into_any())
     }
 
     /// Check if the current decider is controlled by the agent.
@@ -190,10 +190,10 @@ impl CombatEnv {
     }
 
     /// Get a snapshot of all combatants as a list of dicts.
-    fn combatants(&self, py: Python<'_>) -> PyResult<PyObject> {
-        let mut items: Vec<PyObject> = Vec::new();
+    fn combatants<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let mut items: Vec<Bound<'py, PyAny>> = Vec::new();
         for c in &self.game.combatants {
-            let dict = PyDict::new_bound(py);
+            let dict = PyDict::new(py);
             dict.set_item("cid", &c.cid)?;
             dict.set_item("name", &c.name)?;
             dict.set_item("faction", &c.faction)?;
@@ -204,9 +204,9 @@ impl CombatEnv {
             dict.set_item("alive", c.is_alive())?;
             dict.set_item("speed", c.speed)?;
             dict.set_item("size", &c.size)?;
-            items.push(dict.into());
+            items.push(dict.into_any());
         }
-        Ok(pyo3::types::PyList::new_bound(py, &items).into())
+        Ok(pyo3::types::PyList::new(py, &items)?.into_any())
     }
 
     /// Get the current actor's CID and whether it's a legendary action.

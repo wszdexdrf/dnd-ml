@@ -697,7 +697,32 @@ fn movement_intents(
         annotation: "no move, no action".to_string(),
     }];
 
-    if actor.effective_speed() <= 0 || enemies.is_empty() {
+    if actor.effective_speed() <= 0 {
+        return intents;
+    }
+
+    if enemies.is_empty() {
+        // No enemies to approach/retreat from, but still allow repositioning
+        // by adding any reachable cell as a generic move option.
+        for (dest, path) in reach_map {
+            if *dest == actor.position || path.real_cost == 0 {
+                continue;
+            }
+            intents.push(Intent {
+                kind: IntentKind::Move,
+                label: "Reposition".to_string(),
+                destination: Some(*dest),
+                path: Some(path.clone()),
+                target_id: None,
+                target_ids: Vec::new(),
+                ally_ids: Vec::new(),
+                components: Vec::new(),
+                action: None,
+                is_disengage: false,
+                annotation: format!("move {} ft", path.real_cost),
+            });
+            break; // one representative move is enough
+        }
         return intents;
     }
 
@@ -887,7 +912,20 @@ fn legendary_intents(
         .map(|(idx, _)| idx)
         .collect();
 
-    let mut intents: Vec<Intent> = Vec::new();
+    // Always offer a "pass" — the creature may choose not to spend a legendary action.
+    let mut intents: Vec<Intent> = vec![Intent {
+        kind: IntentKind::Pass,
+        label: "Pass legendary action".to_string(),
+        destination: Some(actor.position),
+        path: None,
+        target_id: None,
+        target_ids: Vec::new(),
+        ally_ids: Vec::new(),
+        components: Vec::new(),
+        action: None,
+        is_disengage: false,
+        annotation: "spend no legendary actions".to_string(),
+    }];
     let mut grid_clone = grid.copy();
 
     for action in &actor.statblock.legendary_actions {

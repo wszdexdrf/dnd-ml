@@ -304,8 +304,6 @@ fn compile_action(action_json: &serde_json::Value, is_legendary: bool) -> Option
 }
 
 fn parse_multiattack(entries: &[serde_json::Value]) -> Vec<MultiattackOption> {
-    // Simplified multiattack parsing. The Python version does complex prose parsing;
-    // here we extract action names mentioned in the multiattack text.
     let text = entries
         .iter()
         .filter_map(|e| e.as_str())
@@ -313,51 +311,103 @@ fn parse_multiattack(entries: &[serde_json::Value]) -> Vec<MultiattackOption> {
         .join(" ")
         .to_lowercase();
 
+    // Strip 5etools tags like {@atk mw}, {@hit 13}, {@damage 2d6+7}, etc.
+    let clean = strip_tags(&text);
+
     let mut options = Vec::new();
 
-    // Try to parse "makes N X attacks" or "two X and one Y" patterns
-    // This is a simplified version — the Python compiler is more thorough
-    let mut current_option = Vec::new();
-
-    // Look for {@atk} references which indicate action names
-    let parts: Vec<&str> = text.split("or").collect();
+    // Split alternatives on " or " — each alternative is one MultiattackOption.
+    let parts: Vec<&str> = clean.split(" or ").collect();
     for part in &parts {
-        current_option.clear();
-        // Count "two/three" + action name patterns
-        let words: Vec<&str> = part.split_whitespace().collect();
-        let mut i = 0;
-        while i < words.len() {
-            let count = match words[i] {
-                "one" | "a" => 1,
-                "two" => 2,
-                "three" => 3,
-                "four" => 4,
-                _ => {
-                    i += 1;
-                    continue;
-                }
-            };
-            // Next word(s) are the action name
-            if i + 1 < words.len() {
-                let action_name = words[i + 1]
-                    .trim_matches(|c: char| !c.is_alphanumeric())
-                    .to_string();
-                if !action_name.is_empty() && action_name != "attack" && action_name != "attacks" {
-                    for _ in 0..count {
-                        current_option.push(action_name.clone());
-                    }
-                }
-            }
-            i += 2;
-        }
-        if !current_option.is_empty() {
-            options.push(MultiattackOption {
-                actions: current_option.clone(),
-            });
+        let actions = parse_multiattack_option(part);
+        if !actions.is_empty() {
+            options.push(MultiattackOption { actions });
         }
     }
 
     options
+}
+
+/// Parse one alternative of a multiattack description into a list of action name tokens.
+/// Handles patterns like:
+///   "two claw attacks and one bite attack"
+///   "one with its bite and two with its claws"
+///   "three attacks: one with its bite, one with its claws, and one with its tail"
+fn parse_multiattack_option(text: &str) -> Vec<String> {
+    // SKIP_WORDS are noise words between the count word and the action name.
+    const SKIP_WORDS: &[&str] = &["with", "its", "the", "a", "an", "attack", "attacks", "weapon", "different"];
+    const COUNT_WORDS: &[(&str, usize)] = &[
+        ("one", 1), ("a", 1), ("an", 1),
+        ("two", 2), ("three", 3), ("four", 4), ("five", 5),
+    ];
+
+    let mut result = Vec::new();
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let mut i = 0;
+
+    while i < words.len() {
+        let word = words[i].trim_matches(|c: char| !c.is_alphanumeric());
+
+        // Try to match a count word.
+        let count_match = COUNT_WORDS.iter().find(|(w, _)| *w == word);
+        if let Some(&(_, count)) = count_match {
+            // Scan ahead past skip-words to find the action name.
+            let mut j = i + 1;
+            while j < words.len() {
+                let next = words[j].trim_matches(|c: char| !c.is_alphanumeric());
+                if SKIP_WORDS.contains(&next) {
+                    j += 1;
+                    continue;
+                }
+                // This word is the action name — skip generic filler.
+                if !next.is_empty() && next != "and" && next != "or" {
+                    for _ in 0..count {
+                        result.push(next.to_string());
+                    }
+                }
+                i = j + 1;
+                break;
+            }
+            if j >= words.len() {
+                i += 1;
+            }
+        } else {
+            i += 1;
+        }
+    }
+
+    result
+}
+
+/// Remove 5etools inline tags ({@tag content}) from text, keeping only the content.
+fn strip_tags(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '{' && chars.peek() == Some(&'@') {
+            // Skip past the tag name to the first space or closing brace.
+            while let Some(c2) = chars.next() {
+                if c2 == ' ' || c2 == '}' {
+                    if c2 == '}' { break; }
+                    // Now collect the content until '}'.
+                    let mut depth = 1usize;
+                    for c3 in chars.by_ref() {
+                        if c3 == '{' { depth += 1; }
+                        else if c3 == '}' {
+                            depth -= 1;
+                            if depth == 0 { break; }
+                        } else {
+                            out.push(c3);
+                        }
+                    }
+                    break;
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 fn parse_legendary_resistance_count(name: &str) -> i32 {
