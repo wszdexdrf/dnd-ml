@@ -231,6 +231,39 @@ impl CombatEnv {
         }
         self.game.winner_faction().map(|s| s.to_string())
     }
+
+    /// Return the full combat log as a list of outcome dicts.
+    ///
+    /// Each dict has: attacker, target, action, kind, landed, crit,
+    /// damage, damage_type, condition_applied, concentration_broken,
+    /// used_legendary_resistance.
+    ///
+    /// The log accumulates across the entire episode; call clear_history()
+    /// after reset() if you want per-episode isolation.
+    fn history<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let mut items: Vec<Bound<'py, PyAny>> = Vec::new();
+        for outcome in &self.game.log {
+            let d = PyDict::new(py);
+            d.set_item("attacker", &outcome.attacker)?;
+            d.set_item("target", &outcome.target)?;
+            d.set_item("action", &outcome.action)?;
+            d.set_item("kind", &outcome.kind)?;
+            d.set_item("landed", outcome.landed)?;
+            d.set_item("crit", outcome.crit)?;
+            d.set_item("damage", outcome.damage)?;
+            d.set_item("damage_type", &outcome.damage_type)?;
+            d.set_item("condition_applied", &outcome.condition_applied)?;
+            d.set_item("concentration_broken", outcome.concentration_broken)?;
+            d.set_item("used_legendary_resistance", outcome.used_legendary_resistance)?;
+            items.push(d.into_any());
+        }
+        Ok(pyo3::types::PyList::new(py, &items)?.into_any())
+    }
+
+    /// Clear the combat log (call after reset() for per-episode isolation).
+    fn clear_history(&mut self) {
+        self.game.log.clear();
+    }
 }
 
 /// Batch environment for parallel training (Python-visible).
