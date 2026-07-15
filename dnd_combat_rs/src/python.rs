@@ -264,6 +264,18 @@ impl CombatEnv {
     fn clear_history(&mut self) {
         self.game.log.clear();
     }
+
+    /// Return a deep clone of this environment at its current state.
+    /// The clone shares no state with the original — safe to step independently.
+    fn clone_env(&self) -> CombatEnv {
+        CombatEnv {
+            game: self.game.clone(),
+            scenario: self.scenario.clone(),
+            policy: self.policy.clone(),
+            agent_faction: self.agent_faction.clone(),
+            cached_intents: self.cached_intents.clone(),
+        }
+    }
 }
 
 /// Batch environment for parallel training (Python-visible).

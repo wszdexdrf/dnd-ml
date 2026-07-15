@@ -10,3 +10,6 @@ sft_output_full
 formatted_dataset.jsonl
 **/__pycache__/**
 **/target/**
+Qwen2.5-0.5B-Instruct
+5etools-src
+**/.DS_Store

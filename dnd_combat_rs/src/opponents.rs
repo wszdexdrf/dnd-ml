@@ -38,6 +38,7 @@ impl From<u8> for Tier {
     }
 }
 
+#[derive(Clone)]
 pub struct UtilityPolicy {
     pub tier: Tier,
     pub tau: f64,

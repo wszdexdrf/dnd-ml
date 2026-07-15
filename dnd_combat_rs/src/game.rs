@@ -35,6 +35,7 @@ pub struct StepInfo {
     pub opportunity_attacks: Vec<Outcome>,
 }
 
+#[derive(Clone)]
 pub struct MarkovGame {
     pub grid: Grid,
     pub combatants: Vec<Combatant>,

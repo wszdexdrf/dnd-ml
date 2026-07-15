@@ -11,6 +11,7 @@ use crate::pathfinding::{BitThreatZone, PathResult};
 
 /// Reusable buffers for one step of the game loop.
 /// Call `clear()` at the start of each step to reuse without reallocating.
+#[derive(Clone)]
 pub struct StepArena {
     // Dijkstra buffers
     pub best_cost: HashMap<Cell, f64>,

@@ -11,10 +11,12 @@ tactical combat. It pairs two things:
 1. **A combat simulator** — a deterministic, fully-serializable, multi-agent
    Markov game built directly from [5etools](https://5e.tools) monster data, with
    a Gym-like interface and a strictly *reward-agnostic* rules engine.
-2. **A suite of agents** evaluated and trained on it — heuristic opponents, an
-   **MCTS** planner, and **LLM** policies (zero-shot eval, SFT, and LoRA
-   fine-tuning) that pick actions from the same structured observation a human
-   tester sees.
+2. **A suite of agents** evaluated on it — heuristic opponents, an **MCTS**
+   planner, and **LLM** policies (zero-shot eval) that pick actions from the same
+   structured observation a human tester sees. Separate **SFT/LoRA fine-tuning
+   experiments** probe the base model's declarative D&D knowledge and prompt
+   formats — exploratory groundwork for GRPO policy training, not trained policies
+   themselves.
 
 The headline simulator is the 2D grid engine in [`grid_env/`](grid_env/), with a
 performance-oriented **Rust port** in [`dnd_combat_rs/`](dnd_combat_rs/) for
@@ -29,7 +31,7 @@ a rich but bounded action space (attacks, spells, saves, conditions, movement,
 opportunity attacks, legendary actions), partial information via line-of-sight
 and cover, and strong type/resistance matchups. The design goal is to train a
 **monster policy** — an agent controlling a boss against a party — and to compare
-learning regimes (search vs. RL vs. supervised imitation) on identical mechanics.
+learning regimes (search vs. RL) on identical mechanics.
 
 The rules engine never computes reward. `step()` returns raw quantities
 (`damage_dealt`, `damage_taken`, `resources_spent`, `conditions_inflicted`,
@@ -52,7 +54,7 @@ touching mechanics.
 | `mcts_agent.ipynb` | MCTS planner over `grid_env` (sparse win/loss or HP-differential value). | Current |
 | `bench_mcts.py`, `profile_mcts.py` | Micro-benchmark + cProfile harness for the grid-geometry hot path under MCTS workloads. | Current |
 | `baseline_llm_combat.ipynb`, `baseline_transformers.ipynb`, `baseline_ollama.ipynb` | Zero-shot LLM evaluation as combat policies. | Legacy env |
-| `sft_transformers.ipynb`, `sft_transformers_lora.ipynb` | Supervised fine-tuning (full + LoRA) of an LLM monster policy. | Legacy env |
+| `sft_transformers.ipynb`, `sft_transformers_lora.ipynb` | Exploratory SFT (full + LoRA) probing the base model's declarative D&D knowledge and prompt formats — groundwork for GRPO, **not** a trained policy. | Legacy env |
 | `5etools-src/` | Third-party 5etools data/source (bestiary JSON). **Git-ignored** — see [Data](#data-5etools). | External |
 | `scratch/` | Exploratory notebooks (EDA, sanity checks). | Scratch |
 
@@ -182,8 +184,11 @@ returned is always `0.0` by design — compute it from `info["step"]`.
 - **LLM policies** (notebooks, on the legacy `environment/`):
   - `baseline_*` — zero-shot evaluation of instruction-tuned models picking
     actions from the formatted prompt.
-  - `sft_transformers*` — supervised fine-tuning (full and LoRA) of a monster
-    policy, using `environment/prompt_formatter.py` to render observations.
+- **Exploratory SFT/LoRA experiments** (`sft_transformers*`, on the legacy
+  `environment/`) — **not** policy training. These probe the base model's
+  declarative D&D knowledge and compare prompt formats for the environment, using
+  `environment/prompt_formatter.py` to render observations. They were groundwork
+  for the planned GRPO policy training, not fine-tunes of the acting policy.
 
 ---
 
@@ -232,7 +237,7 @@ grid_env/          # 2D combat engine (canonical)        — see grid_env/README
 dnd_combat_rs/     # Rust port + PyO3 bindings
 environment/       # legacy 1D env + LLM prompt formatter
 tests/             # pytest suite for grid_env
-*.ipynb            # MCTS agent, LLM eval, SFT/LoRA fine-tuning
+*.ipynb            # MCTS agent, LLM eval, exploratory SFT/LoRA experiments
 play_grid_combat.py / play_combat.py   # human-playable endpoints
 bench_mcts.py / profile_mcts.py        # MCTS hot-path bench + profiler
 5etools-src/       # third-party data (git-ignored)
