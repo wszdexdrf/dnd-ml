@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from environment.conditions import CONDITION_EFFECTS
+from grid_env.conditions import CONDITION_EFFECTS
 from grid_env.resolver import creature_distance
 
 if TYPE_CHECKING:

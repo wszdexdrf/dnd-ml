@@ -22,6 +22,9 @@ import contextlib
 import copy
 import random
 import time
+from pathlib import Path
+
+REPO_ROOT = next(p for p in Path(__file__).resolve().parents if (p / 'pyproject.toml').exists())
 
 from grid_env.grid import Cover, Grid
 from grid_env.scenario import generate_scenario

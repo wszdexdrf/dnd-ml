@@ -18,8 +18,8 @@ tactical combat. It pairs two things:
    formats — exploratory groundwork for GRPO policy training, not trained policies
    themselves.
 
-The headline simulator is the 2D grid engine in [`grid_env/`](grid_env/), with a
-performance-oriented **Rust port** in [`dnd_combat_rs/`](dnd_combat_rs/) for
+The canonical Python engine lives in [`dnd_combat_py/grid_env/`](dnd_combat_py/grid_env/),
+with a performance-oriented **Rust port** in [`dnd_combat_rs/`](dnd_combat_rs/) for
 large-scale training rollouts.
 
 ---
@@ -45,36 +45,32 @@ touching mechanics.
 
 | Path | What it is | Status |
 |------|------------|--------|
-| [`grid_env/`](grid_env/) | **2D grid combat environment** — terrain, LoS/cover, OA-aware pathfinding, conditions, legendary actions, factored action space, XML observations. The canonical engine. | **Current** |
+| [`dnd_combat_py/grid_env/`](dnd_combat_py/grid_env/) | **2D grid combat environment** — terrain, LoS/cover, OA-aware pathfinding, conditions, legendary actions, factored action space, XML observations. The canonical engine. | **Current** |
+| [`dnd_combat_py/tests/`](dnd_combat_py/tests/) | pytest suite for `grid_env` (component + integration). | **Current** |
 | [`dnd_combat_rs/`](dnd_combat_rs/) | **Rust port** of `grid_env` for fast batched rollouts, with PyO3 bindings (`import dnd_combat`) and a `training` feature (rayon). | **Current** |
-| [`environment/`](environment/) | **Legacy 1D environment** (advance/retreat, two actors) plus a rich LLM `prompt_formatter`. Still used by the LLM eval/SFT notebooks. | **Legacy** |
-| [`tests/`](tests/) | pytest suite for `grid_env` (component + integration). | Current |
 | `play_grid_combat.py` | Human-playable endpoint for `grid_env` (you see the exact agent observation). | Current |
-| `play_combat.py` | Human-playable endpoint for the legacy 1D `environment/`. | Legacy |
-| `mcts_agent.ipynb` | MCTS planner over `grid_env` (sparse win/loss or HP-differential value). | Current |
-| `bench_mcts.py`, `profile_mcts.py` | Micro-benchmark + cProfile harness for the grid-geometry hot path under MCTS workloads. | Current |
-| `baseline_llm_combat.ipynb`, `baseline_transformers.ipynb`, `baseline_ollama.ipynb` | Zero-shot LLM evaluation as combat policies. | Legacy env |
-| `sft_transformers.ipynb`, `sft_transformers_lora.ipynb` | Exploratory SFT (full + LoRA) probing the base model's declarative D&D knowledge and prompt formats — groundwork for GRPO, **not** a trained policy. | Legacy env |
+| [`experiments/mcts/`](experiments/mcts/) | MCTS planner over `grid_env` — `mcts_agent.ipynb` (300-game eval with Wilson CIs), `bench_mcts.py`, `profile_mcts.py`. | Current |
+| [`experiments/mcts_rust/`](experiments/mcts_rust/) | MCTS on the Rust `dnd_combat` env (`mcts_agent_rust.ipynb`) — in progress. | In progress |
+| [`experiments/llm_baseline/`](experiments/llm_baseline/) | LLM-on-Rust baseline: `baseline_qwen_rust.ipynb` — Qwen2.5-0.5B-Instruct vs the Rust env, 50 LLM vs 50 random episodes, shuffled action IDs, full combat history. The setup GRPO training builds on. | Current |
+| [`experiments/grpo_groundwork/`](experiments/grpo_groundwork/) | Exploratory SFT/LoRA experiments (`baseline_transformers`, `baseline_ollama`, `sft_transformers`, `sft_transformers_lora`, `generator_solver`) probing declarative D&D knowledge and prompt formats. Groundwork for GRPO — **not** trained combat policies. | Exploratory |
+| [`legacy/environment/`](legacy/environment/) | **Legacy 1D environment** (advance/retreat, two actors) plus a rich LLM `prompt_formatter`. Kept importable for the grpo_groundwork notebooks; new work should target `grid_env`. | **Legacy** |
+| [`legacy/play_combat.py`](legacy/play_combat.py) | Human-playable endpoint for the legacy 1D environment. | Legacy |
+| [`archive/`](archive/) | Frozen notebooks (EDA dumps, legacy sanity checks, superseded baselines). Not actively maintained. | Archive |
 | `5etools-src/` | Third-party 5etools data/source (bestiary JSON). **Git-ignored** — see [Data](#data-5etools). | External |
-| `scratch/` | Exploratory notebooks (EDA, sanity checks). | Scratch |
-
-> **Two environments, on purpose.** `grid_env/` is the full 2D milestone and
-> supersedes the 1D `environment/`. The legacy package is kept because the LLM
-> notebooks (eval + SFT) were built against its `prompt_formatter`; new work
-> should target `grid_env`.
 
 ---
 
 ## Architecture (grid_env)
 
 The engine is layered so each tier depends only on the ones below it. Full detail
-lives in [`grid_env/README.md`](grid_env/README.md); the summary:
+lives in [`dnd_combat_py/grid_env/README.md`](dnd_combat_py/grid_env/README.md); the summary:
 
 | Layer | Module | Responsibility |
 |------:|--------|----------------|
 | 0 | `compiler.py` | 5etools JSON → typed `CompiledAction` (cost, recharge, area, save, `parse_ok` whitelist) |
 | 1 | `grid.py` | 5-ft grid, terrain flags, Chebyshev distance, line-of-sight, corner-traced cover |
 | 1 | `combatant.py` | position/footprint, HP/temp-HP, resources, conditions, faction, full serialization |
+| 1 | `conditions.py` | D&D 5e condition mechanics (`ConditionTracker`, `CONDITION_EFFECTS`) |
 | 1/2 | `game.py` | initiative, turn/round loop, legendary windows, reward-agnostic `StepInfo` |
 | 2 | `pathfinding.py` | OA- and difficult-terrain-aware Dijkstra/A* with reachable sets |
 | 2 | `resolver.py` | one `resolve_roll` collecting all adv/disadv; damage/resist; legendary resistance; concentration |
@@ -108,7 +104,7 @@ Requires **Python ≥ 3.12**. The core engine depends only on `numpy`.
 ```bash
 # from the repo root
 python -m venv .venv && source .venv/bin/activate
-pip install -e .                     # installs dnd-rl (numpy) + makes `environment`/`grid_env` importable
+pip install -e .        # installs dnd-rl (numpy); exposes `grid_env` and `environment` as importable packages
 ```
 
 The notebooks additionally need the ML stack (`torch`, `transformers`, `trl`,
@@ -175,27 +171,29 @@ returned is always `0.0` by design — compute it from `info["step"]`.
 
 ## The agents
 
-- **Heuristic opponents** (`grid_env/opponents.py`) — the `UtilityPolicy` tier
+- **Heuristic opponents** (`dnd_combat_py/grid_env/opponents.py`) — the `UtilityPolicy` tier
   ladder above. Used as the built-in adversary and as a difficulty baseline.
-- **MCTS planner** (`mcts_agent.ipynb`) — explicit lookahead that needs no shaped
-  reward: roll out to a sparse win/loss or use a simple HP-differential heuristic
+- **MCTS planner** (`experiments/mcts/mcts_agent.ipynb`) — explicit lookahead that needs no
+  shaped reward: roll out to a sparse win/loss or use a simple HP-differential heuristic
   as the leaf value. `bench_mcts.py` / `profile_mcts.py` validate and profile the
   geometry hot path (`legal_intents → cover/LoS`) this search hammers.
-- **LLM policies** (notebooks, on the legacy `environment/`):
-  - `baseline_*` — zero-shot evaluation of instruction-tuned models picking
-    actions from the formatted prompt.
-- **Exploratory SFT/LoRA experiments** (`sft_transformers*`, on the legacy
-  `environment/`) — **not** policy training. These probe the base model's
-  declarative D&D knowledge and compare prompt formats for the environment, using
-  `environment/prompt_formatter.py` to render observations. They were groundwork
-  for the planned GRPO policy training, not fine-tunes of the acting policy.
+- **LLM baseline** (`experiments/llm_baseline/baseline_qwen_rust.ipynb`) — Qwen2.5-0.5B-Instruct
+  against the Rust `dnd_combat` env. 32% LLM win rate vs 24% random; 100% parse success.
+  XP-budget encounter construction, shuffled action IDs, full combat history in the prompt.
+  This is the direct setup for GRPO policy training.
+- **GRPO groundwork** (`experiments/grpo_groundwork/`) — four notebooks probing the base model's
+  declarative D&D knowledge and comparing prompt formats (XML 92–94%, JSON 96%, NL 79–83%).
+  Full SFT reaches 88% accuracy; LoRA 90% at 1/10th the training time. These are
+  prerequisite experiments for GRPO, not combat policies.
 
 ---
 
 ## Rust engine (dnd_combat_rs)
 
-A line-for-line port of `grid_env` to Rust for throughput, intended for batched
-training rollouts. Same reward-agnostic contract: `step` returns raw quantities.
+A line-for-line port of `dnd_combat_py/grid_env` to Rust for throughput, intended for
+batched training rollouts. Same reward-agnostic contract: `step` returns raw quantities.
+Adds `arena.rs` (pre-allocated step memory), `batch.rs` (rayon-parallel rollouts), and
+`bitgrid.rs` (bit-packed LoS) — extensions not present in the Python engine.
 
 ```bash
 cd dnd_combat_rs
@@ -217,7 +215,7 @@ maturin develop --features python   # or: cargo build --release --features pytho
 ## Testing
 
 ```bash
-python -m pytest tests/ -q       # grid_env component + integration tests
+python -m pytest -q              # grid_env component + integration tests (77 tests)
 cargo test --manifest-path dnd_combat_rs/Cargo.toml
 ```
 
@@ -233,16 +231,23 @@ ruff format .
 ## Project layout at a glance
 
 ```
-grid_env/          # 2D combat engine (canonical)        — see grid_env/README.md
-dnd_combat_rs/     # Rust port + PyO3 bindings
-environment/       # legacy 1D env + LLM prompt formatter
-tests/             # pytest suite for grid_env
-*.ipynb            # MCTS agent, LLM eval, exploratory SFT/LoRA experiments
-play_grid_combat.py / play_combat.py   # human-playable endpoints
-bench_mcts.py / profile_mcts.py        # MCTS hot-path bench + profiler
-5etools-src/       # third-party data (git-ignored)
+dnd_combat_py/         # Python engine (canonical)
+  grid_env/            #   2D combat engine          — see dnd_combat_py/grid_env/README.md
+  tests/               #   pytest suite for grid_env
+dnd_combat_rs/         # Rust port + PyO3 bindings
+experiments/
+  mcts/                # MCTS planner + bench/profiler scripts
+  mcts_rust/           # MCTS on Rust env (in progress)
+  llm_baseline/        # LLM-on-Rust eval (the GRPO launch pad)
+  grpo_groundwork/     # SFT/LoRA + prompt-format exploration
+legacy/
+  environment/         # legacy 1D env + LLM prompt formatter
+  play_combat.py       # human-playable endpoint (legacy)
+archive/               # frozen exploratory notebooks
+play_grid_combat.py    # human-playable endpoint (canonical)
+5etools-src/           # third-party data (git-ignored)
 ```
 
 For the deep design rationale of the combat engine — action factoring, the
 advantage resolver, the observation schema, and the GRPO training-loop sketch —
-read [`grid_env/README.md`](grid_env/README.md).
+read [`dnd_combat_py/grid_env/README.md`](dnd_combat_py/grid_env/README.md).

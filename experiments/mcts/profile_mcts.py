@@ -8,9 +8,12 @@ from grid_env.env import CombatEnv
 from grid_env.scenario import generate_scenario
 from grid_env.opponents import UtilityPolicy
 
+from pathlib import Path
+REPO_ROOT = next(p for p in Path(__file__).resolve().parents if (p / 'pyproject.toml').exists())
+
 # 1. Setup the environment and load monsters
 try:
-    with open('5etools-src/data/bestiary/bestiary-mm.json') as f:
+    with open(REPO_ROOT / '5etools-src/data/bestiary/bestiary-mm.json') as f:
         monsters_raw = json.load(f)['monster']
         monsters = {m['name']: m for m in monsters_raw}
 except FileNotFoundError:

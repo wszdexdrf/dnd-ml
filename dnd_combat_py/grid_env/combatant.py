@@ -12,8 +12,8 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 
-from environment.conditions import ConditionTracker
 from grid_env.compiler import CompiledStatblock, compile_statblock
+from grid_env.conditions import ConditionTracker
 
 Cell = tuple[int, int]
 
